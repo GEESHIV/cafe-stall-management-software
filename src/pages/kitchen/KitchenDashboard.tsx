@@ -62,8 +62,10 @@ export function KitchenDashboard() {
       .subscribe((status) => {
         if (status === "SUBSCRIBED") void refreshItems();
       });
+    const pollInterval = window.setInterval(() => { void refreshItems(); }, 5000);
     return () => {
       active = false;
+      window.clearInterval(pollInterval);
       void supabase.removeChannel(channel);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

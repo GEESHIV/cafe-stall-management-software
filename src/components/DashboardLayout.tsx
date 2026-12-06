@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { LogOut, type LucideIcon } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import type { Role } from "@/types";
+import { OrderSoundControl } from "@/components/OrderSoundControl";
 
 interface NavItem {
   to: string;
@@ -166,6 +167,11 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
       {/* Main */}
       <main className="flex-1 lg:pl-64">
         <div className="min-h-screen px-4 py-6 pt-16 pb-20 lg:px-8 lg:py-8 lg:pt-8 lg:pb-8">
+          {restaurant?.id && (
+            <div className="mb-4 flex justify-end">
+              <OrderSoundControl restaurantId={restaurant.id} />
+            </div>
+          )}
           {children}
         </div>
       </main>
