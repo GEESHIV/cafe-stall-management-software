@@ -33,18 +33,41 @@ export function KitchenDashboard() {
 
   useEffect(() => {
     if (activeOrders.length === 0) { setItemsMap({}); return; }
+    if (!rid) return;
     const ids = activeOrders.map((o) => o.id);
-    supabase.from("order_items").select("*").in("order_id", ids).order("created_at", { ascending: true })
-      .then(({ data }) => {
-        const map: Record<string, OrderItem[]> = {};
-        (data as OrderItem[] ?? []).forEach((it) => {
-          if (!map[it.order_id]) map[it.order_id] = [];
-          map[it.order_id].push(it);
-        });
-        setItemsMap(map);
+    let active = true;
+    const refreshItems = async () => {
+      const { data, error } = await supabase.from("order_items").select("*").in("order_id", ids).order("created_at", { ascending: true });
+      if (!active) return;
+      if (error) {
+        notify(error.message, "error");
+        return;
+      }
+      const map: Record<string, OrderItem[]> = {};
+      (data as OrderItem[] ?? []).forEach((it) => {
+        if (!map[it.order_id]) map[it.order_id] = [];
+        map[it.order_id].push(it);
       });
+      setItemsMap(map);
+    };
+    void refreshItems();
+    const channel = supabase
+      .channel(`kitchen_order_items_${rid}`)
+      .on("postgres_changes", {
+        event: "*",
+        schema: "public",
+        table: "order_items",
+        filter: `restaurant_id=eq.${rid}`,
+      }, () => { void refreshItems(); })
+      .subscribe((status) => {
+        if (status === "SUBSCRIBED") void refreshItems();
+      });
+    return () => {
+      active = false;
+      void supabase.removeChannel(channel);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [orderIdsKey, orders.length]);
+  }, [orderIdsKey, orders.length, rid, notify]);
 
   async function advanceOrder(order: Order) {
     const next: Record<string, string> = { pending: "accepted", accepted: "preparing", preparing: "ready", ready: "served" };
