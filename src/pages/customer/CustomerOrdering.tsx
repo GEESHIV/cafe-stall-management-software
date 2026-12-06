@@ -88,17 +88,20 @@ export function CustomerOrdering() {
     // QR / dine-in orders go through the 'qr' channel; online takeaway/delivery through 'online'
     const channel = mode === "dine_in" ? "qr" : "online";
     const orderType: OrderType = mode;
-    const { data: order, error } = await supabase.from("orders").insert({
+    const orderId = crypto.randomUUID();
+    const accessToken = crypto.randomUUID();
+    const { error } = await supabase.from("orders").insert({
+      id: orderId, access_token: accessToken,
       restaurant_id: restaurant.id, order_type: orderType, order_channel: channel,
       status: "pending", customer_name: customer.name.trim() || null, customer_phone: customer.phone.trim() || null,
       customer_address: mode === "delivery" ? customer.address.trim() : null,
       special_instructions: [tableLabel.trim() ? `Table: ${tableLabel.trim()}` : null, instructions.trim() || null].filter(Boolean).join(" · ") || null,
       subtotal: totals.subtotal, tax_amount: totals.tax_amount, service_charge: totals.service_charge,
       total: totals.total, item_count: totalItems, payment_status: "unpaid",
-    }).select("id,access_token").single();
-    if (error || !order) { setPlacing(false); notify(error?.message || "Failed to place order", "error"); return; }
+    });
+    if (error) { setPlacing(false); notify(error.message, "error"); return; }
     const newItems = Object.values(cart).map(({ item, variant, qty, note }) => ({
-      order_id: order.id, restaurant_id: restaurant.id, menu_item_id: item.id,
+      order_id: orderId, restaurant_id: restaurant.id, menu_item_id: item.id,
       name: item.name, price: variantPrice(item, variant), quantity: qty, is_veg: item.is_veg, emoji: item.emoji,
       variant_label: variant?.label ?? null,
       special_instructions: note || null, status: "pending" as const,
@@ -107,7 +110,7 @@ export function CustomerOrdering() {
     if (ie) { setPlacing(false); notify(ie.message, "error"); return; }
     setPlacing(false);
     setCheckoutOpen(false);
-    navigate(`/track/${order.id}/${order.access_token}`);
+    navigate(`/track/${orderId}/${accessToken}`);
   }
 
   if (loading) return <div className="flex min-h-screen items-center justify-center bg-stone-50"><p className="text-stone-400">Loading menu…</p></div>;
