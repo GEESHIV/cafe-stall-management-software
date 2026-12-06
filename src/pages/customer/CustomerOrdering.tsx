@@ -248,7 +248,7 @@ export function CustomerOrdering() {
 
 interface TrackedItem { name: string; quantity: number; emoji: string; price: number; status: string; variant_label: string | null; }
 interface TrackedOrder {
-  id: string; restaurant_name: string; status: string; order_type: string; token_number: number;
+  id: string; restaurant_id: string; restaurant_name: string; status: string; order_type: string; token_number: number;
   item_count: number; customer_name: string | null; subtotal: number; tax_amount: number;
   service_charge: number; total: number; payment_status: string; created_at: string; items: TrackedItem[];
 }
@@ -257,7 +257,9 @@ export function OrderTracking() {
   const { orderId, token } = useParams();
   const navigate = useNavigate();
   const [order, setOrder] = useState<TrackedOrder | null>(null);
+  const [restaurantSlug, setRestaurantSlug] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const { notify } = useToast();
 
   async function fetchOrder() {
     if (!orderId || !token) return;
@@ -274,6 +276,25 @@ export function OrderTracking() {
     fetchOrder().then((found) => { if (!found) setLoading(false); });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orderId, token]);
+
+  useEffect(() => {
+    if (!order?.restaurant_id) return;
+    let active = true;
+    supabase.from("restaurants").select("slug").eq("id", order.restaurant_id).maybeSingle()
+      .then(({ data, error }) => {
+        if (!active) return;
+        if (error) {
+          notify(error.message, "error");
+          return;
+        }
+        if (!data) {
+          notify("Restaurant menu link could not be found", "error");
+          return;
+        }
+        setRestaurantSlug(data.slug);
+      });
+    return () => { active = false; };
+  }, [order?.restaurant_id, notify]);
 
   // Realtime: refetch whenever orders or order_items change for this restaurant.
   // Simple and robust: subscribe to the whole channel and refetch our order.
@@ -356,13 +377,11 @@ export function OrderTracking() {
 
         <p className="mb-4 text-center text-xs text-stone-400">Save this page — it updates live as the kitchen works on your order.</p>
         <div className="text-center">
-          <Button variant="outline" onClick={() => navigate(`/order/${slugify(order.restaurant_name)}`)}><ArrowLeft size={16} /> Order more</Button>
+          <Button variant="outline" disabled={!restaurantSlug} onClick={() => {
+            if (restaurantSlug) navigate(`/order/${restaurantSlug}`);
+          }}><ArrowLeft size={16} /> Order more</Button>
         </div>
       </div>
     </div>
   );
-}
-
-function slugify(name: string): string {
-  return name.toLowerCase().trim().replace(/[^a-z0-9\s-]/g, "").replace(/\s+/g, "-").replace(/-+/g, "-");
 }
