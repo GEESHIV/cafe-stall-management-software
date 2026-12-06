@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ShoppingCart, Plus, Minus, ArrowLeft, Store, Bike, UtensilsCrossed, Phone, MapPin, User, CheckCircle2, Clock, Flame, ChefHat, Receipt, Search, QrCode, Home, Utensils } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { Badge, Button, Field, Input, Textarea, VegMark, EmptyState } from "@/components/ui";
@@ -25,6 +25,11 @@ const MODES: { value: OrderType; label: string; icon: typeof Store }[] = [
 export function CustomerOrdering() {
   const { slug } = useParams<{ slug: string }>();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const addToOrderId = searchParams.get("addToOrder");
+  const addToOrderToken = searchParams.get("addToToken");
+  const requestedOrderType = searchParams.get("type");
+  const addToExistingOrder = Boolean(addToOrderId || addToOrderToken);
   const { notify } = useToast();
   const [restaurant, setRestaurant] = useState<Restaurant | null>(null);
   const [menu, setMenu] = useState<MenuItem[]>([]);
@@ -33,7 +38,9 @@ export function CustomerOrdering() {
   const [cart, setCart] = useState<Record<string, CartEntry>>({});
   const [catFilter, setCatFilter] = useState("all");
   const [search, setSearch] = useState("");
-  const [mode, setMode] = useState<OrderType>("dine_in");
+  const [mode, setMode] = useState<OrderType>(
+    MODES.find((option) => option.value === requestedOrderType)?.value ?? "dine_in"
+  );
   const [tableLabel, setTableLabel] = useState("");
   const [customer, setCustomer] = useState({ name: "", phone: "", address: "" });
   const [instructions, setInstructions] = useState("");
@@ -82,9 +89,35 @@ export function CustomerOrdering() {
 
   async function placeOrder() {
     if (!restaurant || Object.keys(cart).length === 0) return;
-    if (mode !== "dine_in" && (!customer.name.trim() || !customer.phone.trim())) { notify("Please enter your name and phone", "error"); return; }
-    if (mode === "delivery" && !customer.address.trim()) { notify("Please enter your delivery address", "error"); return; }
+    if (addToExistingOrder && (!addToOrderId || !addToOrderToken)) {
+      notify("This add-on order link is invalid. Return to your order and tap Order more again.", "error");
+      return;
+    }
+    if (!addToExistingOrder && mode !== "dine_in" && (!customer.name.trim() || !customer.phone.trim())) { notify("Please enter your name and phone", "error"); return; }
+    if (!addToExistingOrder && mode === "delivery" && !customer.address.trim()) { notify("Please enter your delivery address", "error"); return; }
     setPlacing(true);
+    if (addToOrderId && addToOrderToken) {
+      const { error } = await supabase.rpc("append_customer_order_items", {
+        p_order_id: addToOrderId,
+        p_token: addToOrderToken,
+        p_items: Object.values(cart).map(({ item, variant, qty, note }) => ({
+          menu_item_id: item.id,
+          quantity: qty,
+          variant_label: variant?.label ?? null,
+          special_instructions: note || null,
+        })),
+        p_special_instructions: instructions.trim() || null,
+      });
+      if (error) {
+        setPlacing(false);
+        notify(error.message, "error");
+        return;
+      }
+      setPlacing(false);
+      setCheckoutOpen(false);
+      navigate(`/track/${addToOrderId}/${addToOrderToken}`);
+      return;
+    }
     // QR / dine-in orders go through the 'qr' channel; online takeaway/delivery through 'online'
     const channel = mode === "dine_in" ? "qr" : "online";
     const orderType: OrderType = mode;
@@ -199,10 +232,11 @@ export function CustomerOrdering() {
       {checkoutOpen && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center" onClick={() => setCheckoutOpen(false)}>
           <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-t-2xl bg-white p-5 shadow-2xl sm:rounded-2xl" onClick={(e) => e.stopPropagation()}>
-            <h2 className="mb-4 font-display text-lg font-bold text-stone-900">Checkout</h2>
+            <h2 className="mb-2 font-display text-lg font-bold text-stone-900">{addToExistingOrder ? "Add to your order" : "Checkout"}</h2>
+            {addToExistingOrder && <p className="mb-4 text-xs text-stone-500">These items will be added to your existing bill.</p>}
             <div className="mb-4 grid grid-cols-3 gap-2">
               {MODES.map((m) => (
-                <button key={m.value} onClick={() => setMode(m.value)} className={`flex flex-col items-center gap-1 rounded-xl border px-2 py-3 text-xs font-medium transition ${mode === m.value ? "border-emerald-500 bg-emerald-50 text-emerald-700" : "border-stone-200 text-stone-600 hover:bg-stone-50"}`}>
+                <button key={m.value} disabled={addToExistingOrder} onClick={() => setMode(m.value)} className={`flex flex-col items-center gap-1 rounded-xl border px-2 py-3 text-xs font-medium transition ${mode === m.value ? "border-emerald-500 bg-emerald-50 text-emerald-700" : "border-stone-200 text-stone-600 hover:bg-stone-50"} ${addToExistingOrder ? "cursor-not-allowed opacity-70" : ""}`}>
                   <m.icon size={18} /> {m.label}
                 </button>
               ))}
@@ -219,8 +253,8 @@ export function CustomerOrdering() {
               ))}
             </div>
             <div className="space-y-3">
-              {mode === "dine_in" && <Field label="Table number / label"><Input value={tableLabel} onChange={(e) => setTableLabel(e.target.value)} placeholder="e.g. T5 (optional)" /></Field>}
-              {mode !== "dine_in" && (
+              {mode === "dine_in" && !addToExistingOrder && <Field label="Table number / label"><Input value={tableLabel} onChange={(e) => setTableLabel(e.target.value)} placeholder="e.g. T5 (optional)" /></Field>}
+              {mode !== "dine_in" && !addToExistingOrder && (
                 <>
                   <Field label="Your name"><div className="relative"><User size={16} className="absolute left-3 top-3 text-stone-400" /><Input value={customer.name} onChange={(e) => setCustomer({ ...customer, name: e.target.value })} placeholder="John Doe" className="pl-9" /></div></Field>
                   <Field label="Phone number"><div className="relative"><Phone size={16} className="absolute left-3 top-3 text-stone-400" /><Input value={customer.phone} onChange={(e) => setCustomer({ ...customer, phone: e.target.value })} placeholder="9876543210" className="pl-9" /></div></Field>
@@ -237,7 +271,7 @@ export function CustomerOrdering() {
             </div>
             <div className="mt-4 flex gap-2">
               <Button variant="outline" onClick={() => setCheckoutOpen(false)} className="flex-1">Back</Button>
-              <Button onClick={placeOrder} disabled={placing} className="flex-1">{placing ? "Placing…" : "Place Order"}</Button>
+              <Button onClick={placeOrder} disabled={placing} className="flex-1">{placing ? "Placing…" : addToExistingOrder ? "Add to bill" : "Place Order"}</Button>
             </div>
           </div>
         </div>
@@ -378,7 +412,12 @@ export function OrderTracking() {
         <p className="mb-4 text-center text-xs text-stone-400">Save this page — it updates live as the kitchen works on your order.</p>
         <div className="text-center">
           <Button variant="outline" disabled={!restaurantSlug} onClick={() => {
-            if (restaurantSlug) navigate(`/order/${restaurantSlug}`);
+            if (!restaurantSlug) return;
+            const canAppend = order.payment_status === "unpaid" && !["served", "completed", "cancelled"].includes(order.status) && !!token;
+            const addOnQuery = canAppend
+              ? `?addToOrder=${encodeURIComponent(order.id)}&addToToken=${encodeURIComponent(token!)}&type=${encodeURIComponent(order.order_type)}`
+              : "";
+            navigate(`/order/${restaurantSlug}${addOnQuery}`);
           }}><ArrowLeft size={16} /> Order more</Button>
         </div>
       </div>
