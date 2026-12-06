@@ -52,7 +52,7 @@ export function useRealtime<T extends { id: string }>(opts: {
       )
       .subscribe();
     channelRef.current = channel;
-    const pollInterval = ["orders", "order_items", "payments"].includes(table)
+    const pollInterval = ["orders", "order_items", "payments", "categories", "menu_items"].includes(table)
       ? window.setInterval(() => { void refresh(); }, 5000)
       : null;
     return () => {

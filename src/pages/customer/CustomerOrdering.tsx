@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ShoppingCart, Plus, Minus, ArrowLeft, Store, Bike, UtensilsCrossed, Phone, MapPin, User, CheckCircle2, Clock, Flame, ChefHat, Receipt, Search, QrCode, Home, Utensils } from "lucide-react";
 import { supabase } from "@/lib/supabase";
@@ -35,6 +35,7 @@ export function CustomerOrdering() {
   const [menu, setMenu] = useState<MenuItem[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [loading, setLoading] = useState(true);
+  const lastMenuError = useRef<string | null>(null);
   const [cart, setCart] = useState<Record<string, CartEntry>>({});
   const [catFilter, setCatFilter] = useState("all");
   const [search, setSearch] = useState("");
@@ -48,20 +49,68 @@ export function CustomerOrdering() {
   const [checkoutOpen, setCheckoutOpen] = useState(false);
 
   useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setRestaurant(null);
     (async () => {
-      const { data: rest } = await supabase.from("restaurants").select("*").eq("slug", slug).maybeSingle();
+      const { data: rest, error } = await supabase.from("restaurants").select("*").eq("slug", slug).maybeSingle();
+      if (!active) return;
+      if (error) {
+        notify(error.message, "error");
+        setLoading(false);
+        return;
+      }
       if (!rest) { setLoading(false); return; }
       setRestaurant(rest as Restaurant);
-      const rid = (rest as Restaurant).id;
-      const [{ data: cats }, { data: items }] = await Promise.all([
-        supabase.from("categories").select("*").eq("restaurant_id", rid).order("sort_order", { ascending: true }),
-        supabase.from("menu_items").select("*").eq("restaurant_id", rid).order("sort_order", { ascending: true }),
-      ]);
-      setCategories((cats as Category[]) ?? []);
-      setMenu((items as MenuItem[]) ?? []);
-      setLoading(false);
     })();
-  }, [slug]);
+    return () => { active = false; };
+  }, [slug, notify]);
+
+  useEffect(() => {
+    if (!restaurant?.id) return;
+    let active = true;
+    const refreshMenu = async () => {
+      const [{ data: cats, error: categoriesError }, { data: items, error: itemsError }] = await Promise.all([
+        supabase.from("categories").select("*").eq("restaurant_id", restaurant.id).order("sort_order", { ascending: true }),
+        supabase.from("menu_items").select("*").eq("restaurant_id", restaurant.id).order("sort_order", { ascending: true }),
+      ]);
+      if (!active) return;
+      const error = categoriesError ?? itemsError;
+      if (error) {
+        if (lastMenuError.current !== error.message) notify(error.message, "error");
+        lastMenuError.current = error.message;
+      } else {
+        lastMenuError.current = null;
+        setCategories((cats as Category[]) ?? []);
+        setMenu((items as MenuItem[]) ?? []);
+      }
+      setLoading(false);
+    };
+    void refreshMenu();
+    const channel = supabase
+      .channel(`customer_menu_${restaurant.id}`)
+      .on("postgres_changes", {
+        event: "*",
+        schema: "public",
+        table: "categories",
+        filter: `restaurant_id=eq.${restaurant.id}`,
+      }, () => { void refreshMenu(); })
+      .on("postgres_changes", {
+        event: "*",
+        schema: "public",
+        table: "menu_items",
+        filter: `restaurant_id=eq.${restaurant.id}`,
+      }, () => { void refreshMenu(); })
+      .subscribe((status) => {
+        if (status === "SUBSCRIBED") void refreshMenu();
+      });
+    const pollInterval = window.setInterval(() => { void refreshMenu(); }, 5000);
+    return () => {
+      active = false;
+      window.clearInterval(pollInterval);
+      void supabase.removeChannel(channel);
+    };
+  }, [restaurant?.id, notify]);
 
   const currency = restaurant?.currency ?? "₹";
   const filtered = menu.filter((m) => m.is_available && (catFilter === "all" || m.category_id === catFilter) && m.name.toLowerCase().includes(search.toLowerCase()));
