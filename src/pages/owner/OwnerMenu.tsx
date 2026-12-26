@@ -69,7 +69,10 @@ export function OwnerMenu() {
 
   async function saveImportedMenu() {
     if (!rid || importRows.length === 0 || savingImport) return;
-    if (importRows.some((row) => !row.name.trim() || !Number.isFinite(row.price) || row.price <= 0)) {
+    if (importRows.some((row) => !row.name.trim()
+      || !Number.isFinite(row.price)
+      || row.price <= 0
+      || row.variants?.some((variant) => !Number.isFinite(variant.price) || variant.price <= 0))) {
       notify("Every item needs a name and a price greater than zero.", "error");
       return;
     }
@@ -101,7 +104,7 @@ export function OwnerMenu() {
         name: row.name.trim(),
         description: null,
         price: row.price,
-        variants: null,
+        variants: row.variants,
         is_veg: row.isVeg,
         is_available: true,
         is_bestseller: false,
@@ -209,15 +212,42 @@ export function OwnerMenu() {
               <>
                 <div className="max-h-[50vh] space-y-2 overflow-y-auto pr-1">
                   {importRows.map((row) => (
-                    <div key={row.id} className="grid gap-2 rounded-xl border border-stone-200 p-3 sm:grid-cols-2 md:grid-cols-[minmax(0,1fr)_7rem_minmax(0,1fr)_9rem_auto]">
-                      <Input aria-label="Dish name" value={row.name} onChange={(event) => setImportRows((current) => current.map((item) => item.id === row.id ? { ...item, name: event.target.value } : item))} />
-                      <Input aria-label={`Price for ${row.name}`} type="number" min="0.01" step="0.01" value={row.price} onChange={(event) => setImportRows((current) => current.map((item) => item.id === row.id ? { ...item, price: Number(event.target.value) } : item))} />
-                      <Input aria-label={`Category for ${row.name}`} value={row.category} placeholder="Category (optional)" onChange={(event) => setImportRows((current) => current.map((item) => item.id === row.id ? { ...item, category: event.target.value } : item))} />
-                      <Select aria-label={`Dietary type for ${row.name}`} value={row.isVeg ? "veg" : "non-veg"} onChange={(event) => setImportRows((current) => current.map((item) => item.id === row.id ? { ...item, isVeg: event.target.value === "veg" } : item))}>
-                        <option value="veg">Vegetarian</option>
-                        <option value="non-veg">Non-vegetarian</option>
-                      </Select>
-                      <button type="button" aria-label={`Remove ${row.name}`} onClick={() => setImportRows((current) => current.filter((item) => item.id !== row.id))} className="rounded-lg px-3 text-sm text-red-600 hover:bg-red-50">Remove</button>
+                    <div key={row.id} className="rounded-xl border border-stone-200 p-3">
+                      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                        <Input aria-label="Dish name" value={row.name} onChange={(event) => setImportRows((current) => current.map((item) => item.id === row.id ? { ...item, name: event.target.value } : item))} />
+                        <Input aria-label={`Category for ${row.name}`} value={row.category} placeholder="Category (optional)" onChange={(event) => setImportRows((current) => current.map((item) => item.id === row.id ? { ...item, category: event.target.value } : item))} />
+                        <Select aria-label={`Dietary type for ${row.name}`} value={row.isVeg ? "veg" : "non-veg"} onChange={(event) => setImportRows((current) => current.map((item) => item.id === row.id ? { ...item, isVeg: event.target.value === "veg" } : item))}>
+                          <option value="veg">Vegetarian</option>
+                          <option value="non-veg">Non-vegetarian</option>
+                        </Select>
+                        <button type="button" aria-label={`Remove ${row.name}`} onClick={() => setImportRows((current) => current.filter((item) => item.id !== row.id))} className="rounded-lg px-3 text-sm text-red-600 hover:bg-red-50">Remove</button>
+                      </div>
+                      {row.variants ? (
+                        <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                          {row.variants.map((variant, variantIndex) => (
+                            <Field key={`${row.id}-${variant.label}`} label={`${variant.label} price`}>
+                              <Input
+                                aria-label={`${variant.label} price for ${row.name}`}
+                                type="number"
+                                min="0.01"
+                                step="0.01"
+                                value={variant.price}
+                                onChange={(event) => setImportRows((current) => current.map((item) => {
+                                  if (item.id !== row.id || !item.variants) return item;
+                                  const variants = item.variants.map((entry, index) => index === variantIndex
+                                    ? { ...entry, price: Number(event.target.value) }
+                                    : entry);
+                                  return { ...item, variants, price: variants[0].price };
+                                }))}
+                              />
+                            </Field>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="mt-3 max-w-48">
+                          <Input aria-label={`Price for ${row.name}`} type="number" min="0.01" step="0.01" value={row.price} onChange={(event) => setImportRows((current) => current.map((item) => item.id === row.id ? { ...item, price: Number(event.target.value) } : item))} />
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>

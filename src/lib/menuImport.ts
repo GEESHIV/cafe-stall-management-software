@@ -1,8 +1,10 @@
 import type { Worker } from "tesseract.js";
+import type { MenuItemVariant } from "@/types";
 
 export interface ParsedMenuItem {
   name: string;
   price: number;
+  variants: MenuItemVariant[] | null;
   category: string;
 }
 
@@ -47,9 +49,20 @@ function splitCsvRow(line: string): string[] {
   return fields;
 }
 
+function variantLabelFromHeader(header: string): string | null {
+  const match = header.match(/\b(small|medium|large|half|full)\b/i);
+  if (!match) return null;
+  return match[1].toLocaleLowerCase().replace(/^./, (letter) => letter.toLocaleUpperCase());
+}
+
 export function parseMenuText(text: string, isCsv = false): ParsedMenuItem[] {
   const items: ParsedMenuItem[] = [];
   let category = "";
+  let csvHeader: string[] | null = null;
+  let csvNameIndex = 0;
+  let csvCategoryIndex = -1;
+  let csvPriceIndex = -1;
+  let csvVariantColumns: { label: string; index: number }[] = [];
 
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim().replace(/^[*•-]\s*/, "").replace(/^\d+[.)]\s*/, "");
@@ -57,19 +70,63 @@ export function parseMenuText(text: string, isCsv = false): ParsedMenuItem[] {
 
     if (isCsv) {
       const fields = splitCsvRow(line);
+      if (!csvHeader) {
+        const variantColumns = fields.flatMap((field, index) => {
+          const label = variantLabelFromHeader(field);
+          return label ? [{ label, index }] : [];
+        });
+        const nameIndex = fields.findIndex((field) => /\b(item|dish|name|food)\b/i.test(field));
+        const priceIndex = fields.findIndex((field) => /\b(price|amount)\b/i.test(field));
+        if (nameIndex >= 0 && (variantColumns.length >= 2 || priceIndex >= 0)) {
+          csvHeader = fields;
+          csvNameIndex = nameIndex;
+          csvCategoryIndex = fields.findIndex((field) => /\b(category|section)\b/i.test(field));
+          csvPriceIndex = priceIndex;
+          csvVariantColumns = variantColumns;
+          continue;
+        }
+      }
+
+      if (csvHeader) {
+        const name = fields[csvNameIndex]?.trim() ?? "";
+        if (!name) continue;
+        if (csvVariantColumns.length >= 2) {
+          const variants = csvVariantColumns.flatMap(({ label, index }) => {
+            const price = priceFromText(fields[index] ?? "");
+            return price === null ? [] : [{ label, price }];
+          });
+          if (variants.length >= 2) {
+            items.push({
+              name,
+              price: variants[0].price,
+              variants,
+              category: csvCategoryIndex >= 0 ? fields[csvCategoryIndex]?.trim() ?? "" : category,
+            });
+          }
+          continue;
+        }
+
+        const price = priceFromText(fields[csvPriceIndex] ?? "");
+        if (price !== null) {
+          items.push({
+            name,
+            price,
+            variants: null,
+            category: csvCategoryIndex >= 0 ? fields[csvCategoryIndex]?.trim() ?? "" : category,
+          });
+        }
+        continue;
+      }
+
       const priceIndex = fields.findIndex((field) => priceFromText(field) !== null);
       if (priceIndex >= 0) {
         const name = fields[0];
         const price = priceFromText(fields[priceIndex]);
-        const categoryField = fields.length === 3
-          ? fields[priceIndex === 1 ? 2 : 1]
-          : fields[priceIndex + 1] ?? "";
         if (name && price !== null && !/^(item|dish|name|menu item)$/i.test(name)) {
-          items.push({ name, price, category: categoryField || category });
+          items.push({ name, price, variants: null, category });
         }
         continue;
       }
-      if (/^(item|dish|name|menu item).*(price|amount)/i.test(line)) continue;
     }
 
     const priceMatch = line.match(/(?:₹\s*|rs\.?\s*|inr\s*)?\d{1,5}(?:,\d{3})*(?:\.\d{1,2})?(?:\s*\/-)?\s*$/i);
@@ -82,7 +139,7 @@ export function parseMenuText(text: string, isCsv = false): ParsedMenuItem[] {
     const price = priceFromText(priceMatch[0]);
     const name = line.slice(0, priceMatch.index).replace(/[\s–—:|,?-]+$/, "").trim();
     if (!name || price === null || /^(item|dish|name|menu item)$/i.test(name)) continue;
-    items.push({ name, price, category });
+    items.push({ name, price, variants: null, category });
   }
 
   return items;
