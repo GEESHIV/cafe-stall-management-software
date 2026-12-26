@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Plus, Pencil, Trash2, BookOpen, ToggleLeft, ToggleRight, Upload } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth";
@@ -25,13 +25,16 @@ export function OwnerMenu() {
     table: "menu_items", filterColumn: "restaurant_id", filterValue: rid,
     select: "*, category:categories(id, name)", orderBy: { column: "sort_order", ascending: true },
   });
-  const { data: categories } = useRealtimeQuery<Category>({
+  const { data: categories, refresh: refreshCategories } = useRealtimeQuery<Category>({
     table: "categories", filterColumn: "restaurant_id", filterValue: rid,
     orderBy: { column: "sort_order", ascending: true },
   });
   const [editing, setEditing] = useState<MenuItem | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [catFilter, setCatFilter] = useState<string>("all");
+  const [categoryEditing, setCategoryEditing] = useState<Category | null>(null);
+  const [categoryName, setCategoryName] = useState("");
+  const [savingCategory, setSavingCategory] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [importing, setImporting] = useState(false);
   const [savingImport, setSavingImport] = useState(false);
@@ -40,6 +43,12 @@ export function OwnerMenu() {
   const [importRows, setImportRows] = useState<MenuImportRow[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
   const filtered = items.filter((i) => catFilter === "all" || i.category_id === catFilter);
+
+  useEffect(() => {
+    if (catFilter !== "all" && !categories.some((category) => category.id === catFilter)) {
+      setCatFilter("all");
+    }
+  }, [catFilter, categories]);
 
   async function readMenuFile(file: File) {
     setImportOpen(true);
@@ -137,6 +146,55 @@ export function OwnerMenu() {
     const { error } = await supabase.from("menu_items").delete().eq("id", item.id);
     if (error) notify(error.message, "error"); else notify(`Deleted "${item.name}"`, "success");
   }
+  async function renameCategory(event: React.FormEvent) {
+    event.preventDefault();
+    if (!rid || !categoryEditing || savingCategory) return;
+    const name = categoryName.trim();
+    if (!name) {
+      notify("Category name is required", "error");
+      return;
+    }
+    if (categories.some((category) =>
+      category.id !== categoryEditing.id && category.name.toLocaleLowerCase() === name.toLocaleLowerCase()
+    )) {
+      notify("A category with this name already exists", "error");
+      return;
+    }
+
+    setSavingCategory(true);
+    const { error } = await supabase.from("categories")
+      .update({ name })
+      .eq("id", categoryEditing.id)
+      .eq("restaurant_id", rid);
+    setSavingCategory(false);
+    if (error) {
+      notify(error.message, "error");
+      return;
+    }
+    notify("Category renamed", "success");
+    setCategoryEditing(null);
+    void refreshCategories();
+  }
+  async function deleteCategory(category: Category) {
+    if (!rid) return;
+    const itemCount = items.filter((item) => item.category_id === category.id).length;
+    const consequence = itemCount > 0
+      ? ` ${itemCount} ${itemCount === 1 ? "item will" : "items will"} become uncategorized.`
+      : "";
+    if (!confirm(`Delete category "${category.name}"?${consequence} This cannot be undone.`)) return;
+
+    const { error } = await supabase.from("categories")
+      .delete()
+      .eq("id", category.id)
+      .eq("restaurant_id", rid);
+    if (error) {
+      notify(error.message, "error");
+      return;
+    }
+    if (catFilter === category.id) setCatFilter("all");
+    notify(`Deleted category "${category.name}"`, "success");
+    await Promise.all([refreshCategories(), refresh()]);
+  }
 
   return (
     <div>
@@ -160,7 +218,25 @@ export function OwnerMenu() {
         <button onClick={() => setCatFilter("all")} className={`rounded-full px-3.5 py-1.5 text-sm font-medium transition ${catFilter === "all" ? "bg-stone-900 text-white" : "bg-white text-stone-600 border border-stone-200 hover:bg-stone-50"}`}>All ({items.length})</button>
         {categories.map((c) => {
           const count = items.filter((i) => i.category_id === c.id).length;
-          return <button key={c.id} onClick={() => setCatFilter(c.id)} className={`rounded-full px-3.5 py-1.5 text-sm font-medium transition ${catFilter === c.id ? "bg-stone-900 text-white" : "bg-white text-stone-600 border border-stone-200 hover:bg-stone-50"}`}>{c.name} ({count})</button>;
+          return (
+            <div key={c.id} className={`inline-flex items-center rounded-full border text-sm transition ${catFilter === c.id ? "border-stone-900 bg-stone-900 text-white" : "border-stone-200 bg-white text-stone-600"}`}>
+              <button onClick={() => setCatFilter(c.id)} className="py-1.5 pl-3.5 pr-2 font-medium">{c.name} ({count})</button>
+              <button
+                type="button"
+                aria-label={`Rename ${c.name} category`}
+                title="Rename category"
+                onClick={() => { setCategoryName(c.name); setCategoryEditing(c); }}
+                className="rounded-full p-1.5 hover:bg-black/10"
+              ><Pencil size={14} /></button>
+              <button
+                type="button"
+                aria-label={`Delete ${c.name} category`}
+                title="Delete category"
+                onClick={() => void deleteCategory(c)}
+                className="mr-1 rounded-full p-1.5 text-red-600 hover:bg-red-50"
+              ><Trash2 size={14} /></button>
+            </div>
+          );
         })}
       </div>
       {filtered.length === 0 ? (
@@ -193,6 +269,19 @@ export function OwnerMenu() {
         </div>
       )}
       {showForm && <MenuItemForm item={editing} categories={categories} restaurantId={rid!} currency={currency} onClose={() => setShowForm(false)} onSaved={() => { setShowForm(false); refresh(); }} onNotify={notify} />}
+      {categoryEditing && (
+        <Modal open onClose={() => setCategoryEditing(null)} title="Rename category">
+          <form onSubmit={renameCategory} className="space-y-4">
+            <Field label="Category name">
+              <Input autoFocus value={categoryName} onChange={(event) => setCategoryName(event.target.value)} maxLength={60} />
+            </Field>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="ghost" disabled={savingCategory} onClick={() => setCategoryEditing(null)}>Cancel</Button>
+              <Button type="submit" disabled={savingCategory}>{savingCategory ? "Saving…" : "Save name"}</Button>
+            </div>
+          </form>
+        </Modal>
+      )}
       {importOpen && (
         <Modal open onClose={() => setImportOpen(false)} title="Import menu" maxWidth="max-w-3xl">
           <div className="space-y-4">

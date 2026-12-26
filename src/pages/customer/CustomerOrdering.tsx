@@ -112,6 +112,12 @@ export function CustomerOrdering() {
     };
   }, [restaurant?.id, notify]);
 
+  useEffect(() => {
+    if (catFilter !== "all" && !categories.some((category) => category.id === catFilter)) {
+      setCatFilter("all");
+    }
+  }, [catFilter, categories]);
+
   const currency = restaurant?.currency ?? "₹";
   const filtered = menu.filter((m) => m.is_available && (catFilter === "all" || m.category_id === catFilter) && m.name.toLowerCase().includes(search.toLowerCase()));
   const subtotal = Object.values(cart).reduce((s, { item, variant, qty }) => s + variantPrice(item, variant) * qty, 0);
