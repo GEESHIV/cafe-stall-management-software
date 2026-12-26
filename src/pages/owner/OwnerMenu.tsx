@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Plus, Pencil, Trash2, BookOpen, ToggleLeft, ToggleRight } from "lucide-react";
+import { useRef, useState } from "react";
+import { Plus, Pencil, Trash2, BookOpen, ToggleLeft, ToggleRight, Upload } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth";
 import { useRealtimeQuery } from "@/lib/useRealtime";
@@ -8,7 +8,13 @@ import { Modal } from "@/components/Modal";
 import { Badge, Button, EmptyState, Field, Input, Select, Textarea, VegMark } from "@/components/ui";
 import { useToast } from "@/components/Toast";
 import { formatMoney } from "@/lib/format";
+import { extractMenuText, parseMenuText, type ParsedMenuItem } from "@/lib/menuImport";
 import type { Category, MenuItem, MenuItemVariant } from "@/types";
+
+interface MenuImportRow extends ParsedMenuItem {
+  id: number;
+  isVeg: boolean;
+}
 
 export function OwnerMenu() {
   const { restaurant } = useAuth();
@@ -26,7 +32,98 @@ export function OwnerMenu() {
   const [editing, setEditing] = useState<MenuItem | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [catFilter, setCatFilter] = useState<string>("all");
+  const [importOpen, setImportOpen] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [savingImport, setSavingImport] = useState(false);
+  const [importProgress, setImportProgress] = useState({ progress: 0, message: "" });
+  const [importError, setImportError] = useState("");
+  const [importRows, setImportRows] = useState<MenuImportRow[]>([]);
+  const fileInput = useRef<HTMLInputElement>(null);
   const filtered = items.filter((i) => catFilter === "all" || i.category_id === catFilter);
+
+  async function readMenuFile(file: File) {
+    setImportOpen(true);
+    setImportRows([]);
+    setImportError("");
+    setImportProgress({ progress: 0, message: "Preparing file" });
+    setImporting(true);
+    try {
+      const text = await extractMenuText(file, (progress, message) => {
+        setImportProgress({ progress: Math.max(0, Math.min(1, progress)), message });
+      });
+      const isCsv = file.name.toLowerCase().endsWith(".csv");
+      const rows = parseMenuText(text, isCsv).map((row, id) => ({ ...row, id, isVeg: true }));
+      if (rows.length === 0) {
+        throw new Error("No menu items with prices were found. Try a clearer photo or a CSV/TXT file.");
+      }
+      setImportRows(rows);
+      setImportProgress({ progress: 1, message: `Found ${rows.length} menu items` });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not read this menu file.";
+      setImportError(message);
+      notify(message, "error");
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  async function saveImportedMenu() {
+    if (!rid || importRows.length === 0 || savingImport) return;
+    if (importRows.some((row) => !row.name.trim() || !Number.isFinite(row.price) || row.price <= 0)) {
+      notify("Every item needs a name and a price greater than zero.", "error");
+      return;
+    }
+    const categoryNames = [...new Set(importRows.map((row) => row.category.trim()).filter(Boolean))];
+    const categoryIds = new Map(categories.map((category) => [category.name.toLocaleLowerCase(), category.id]));
+    const categoriesToCreate = categoryNames.filter((name) => !categoryIds.has(name.toLocaleLowerCase()));
+    let categoriesCreated = false;
+    setSavingImport(true);
+    try {
+      if (categoriesToCreate.length > 0) {
+        const { data, error } = await supabase.from("categories").insert(
+          categoriesToCreate.map((name, index) => ({
+            restaurant_id: rid,
+            name,
+            sort_order: categories.length + index,
+          }))
+        ).select("id, name");
+        if (error) {
+          notify(error.message, "error");
+          return;
+        }
+        categoriesCreated = true;
+        for (const category of data ?? []) categoryIds.set(category.name.toLocaleLowerCase(), category.id);
+      }
+
+      const { error } = await supabase.from("menu_items").insert(importRows.map((row, index) => ({
+        restaurant_id: rid,
+        category_id: categoryIds.get(row.category.trim().toLocaleLowerCase()) ?? null,
+        name: row.name.trim(),
+        description: null,
+        price: row.price,
+        variants: null,
+        is_veg: row.isVeg,
+        is_available: true,
+        is_bestseller: false,
+        image_url: null,
+        sort_order: items.length + index,
+      })));
+      if (error) {
+        throw new Error(categoriesCreated
+          ? `Categories were created, but menu items could not be saved: ${error.message}`
+          : error.message);
+      }
+
+      notify(`Added ${importRows.length} menu items`, "success");
+      setImportOpen(false);
+      setImportRows([]);
+      refresh();
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not save the imported menu.", "error");
+    } finally {
+      setSavingImport(false);
+    }
+  }
 
   async function toggleAvailability(item: MenuItem) {
     const { error } = await supabase.from("menu_items").update({ is_available: !item.is_available }).eq("id", item.id);
@@ -41,7 +138,21 @@ export function OwnerMenu() {
   return (
     <div>
       <PageHeader title="Menu Management" subtitle={`${items.length} items across ${categories.length} categories`}
-        actions={<Button onClick={() => { setEditing(null); setShowForm(true); }}><Plus size={16} /> Add Item</Button>} />
+        actions={<>
+          <input
+            ref={fileInput}
+            type="file"
+            accept="image/*,.pdf,.csv,.txt"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (file) void readMenuFile(file);
+            }}
+          />
+          <Button variant="outline" disabled={importing || savingImport} onClick={() => fileInput.current?.click()}><Upload size={16} /> Import Menu</Button>
+          <Button onClick={() => { setEditing(null); setShowForm(true); }}><Plus size={16} /> Add Item</Button>
+        </>} />
       <div className="mb-5 flex flex-wrap gap-2">
         <button onClick={() => setCatFilter("all")} className={`rounded-full px-3.5 py-1.5 text-sm font-medium transition ${catFilter === "all" ? "bg-stone-900 text-white" : "bg-white text-stone-600 border border-stone-200 hover:bg-stone-50"}`}>All ({items.length})</button>
         {categories.map((c) => {
@@ -79,6 +190,49 @@ export function OwnerMenu() {
         </div>
       )}
       {showForm && <MenuItemForm item={editing} categories={categories} restaurantId={rid!} currency={currency} onClose={() => setShowForm(false)} onSaved={() => { setShowForm(false); refresh(); }} onNotify={notify} />}
+      {importOpen && (
+        <Modal open onClose={() => setImportOpen(false)} title="Import menu" maxWidth="max-w-3xl">
+          <div className="space-y-4">
+            <p className="text-sm text-stone-600">
+              Upload a menu photo, PDF, CSV, or TXT file. Photos and scanned PDFs are read in your browser using English OCR; review the extracted names, prices, and categories before saving.
+            </p>
+            {importing && (
+              <div className="space-y-2">
+                <div className="h-2 overflow-hidden rounded-full bg-stone-100">
+                  <div className="h-full rounded-full bg-emerald-600 transition-all" style={{ width: `${Math.round(importProgress.progress * 100)}%` }} />
+                </div>
+                <p className="text-xs text-stone-500">{importProgress.message || "Reading menu…"}</p>
+              </div>
+            )}
+            {importError && <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{importError}</p>}
+            {importRows.length > 0 && (
+              <>
+                <div className="max-h-[50vh] space-y-2 overflow-y-auto pr-1">
+                  {importRows.map((row) => (
+                    <div key={row.id} className="grid gap-2 rounded-xl border border-stone-200 p-3 sm:grid-cols-2 md:grid-cols-[minmax(0,1fr)_7rem_minmax(0,1fr)_9rem_auto]">
+                      <Input aria-label="Dish name" value={row.name} onChange={(event) => setImportRows((current) => current.map((item) => item.id === row.id ? { ...item, name: event.target.value } : item))} />
+                      <Input aria-label={`Price for ${row.name}`} type="number" min="0.01" step="0.01" value={row.price} onChange={(event) => setImportRows((current) => current.map((item) => item.id === row.id ? { ...item, price: Number(event.target.value) } : item))} />
+                      <Input aria-label={`Category for ${row.name}`} value={row.category} placeholder="Category (optional)" onChange={(event) => setImportRows((current) => current.map((item) => item.id === row.id ? { ...item, category: event.target.value } : item))} />
+                      <Select aria-label={`Dietary type for ${row.name}`} value={row.isVeg ? "veg" : "non-veg"} onChange={(event) => setImportRows((current) => current.map((item) => item.id === row.id ? { ...item, isVeg: event.target.value === "veg" } : item))}>
+                        <option value="veg">Vegetarian</option>
+                        <option value="non-veg">Non-vegetarian</option>
+                      </Select>
+                      <button type="button" aria-label={`Remove ${row.name}`} onClick={() => setImportRows((current) => current.filter((item) => item.id !== row.id))} className="rounded-lg px-3 text-sm text-red-600 hover:bg-red-50">Remove</button>
+                    </div>
+                  ))}
+                </div>
+                <p className="text-xs text-amber-700">Check every extracted price and dietary type. Dishes default to vegetarian because OCR cannot reliably determine this.</p>
+              </>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="ghost" onClick={() => setImportOpen(false)}>Cancel</Button>
+              <Button type="button" disabled={importing || savingImport || importRows.length === 0} onClick={() => void saveImportedMenu()}>
+                {savingImport ? "Saving…" : importing ? "Reading…" : `Add ${importRows.length} items`}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
